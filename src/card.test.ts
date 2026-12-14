@@ -102,6 +102,22 @@ describe("smart-plug-card", () => {
     );
   });
 
+  it("finds the energy sensor in browsers without Array.prototype.toSorted", async () => {
+    const proto = Array.prototype as { toSorted?: unknown };
+    const original = Object.getOwnPropertyDescriptor(proto, "toSorted")!;
+    delete proto.toSorted;
+
+    try {
+      const hass = fakeHass();
+      await mount({}, hass);
+      expect(hass.callWS).toHaveBeenCalledWith(
+        expect.objectContaining({ statistic_id: "sensor.lamp_energy_total" }),
+      );
+    } finally {
+      Object.defineProperty(proto, "toSorted", original);
+    }
+  });
+
   it("toggles the plug and shows the new state straight away", async () => {
     const hass = fakeHass("off");
     const card = await mount({}, hass);
@@ -117,6 +133,62 @@ describe("smart-plug-card", () => {
     card.addEventListener("hass-more-info", (e) => opened((e as CustomEvent).detail.entityId));
     card.shadowRoot!.querySelector<HTMLElement>(".mid")!.click();
     expect(opened).toHaveBeenCalledWith("sensor.lamp_power");
+  });
+
+  describe("without an energy sensor", () => {
+    /** A hass with some of the plug's sensors taken away. */
+    function hassWithout(...ids: string[]): HomeAssistant {
+      const hass = fakeHass("off");
+      for (const id of ids) {
+        delete hass.states[id];
+        delete hass.entities[id];
+      }
+      return hass;
+    }
+
+    async function mountBare(hass: HomeAssistant): Promise<SmartPlugCard> {
+      const card = document.createElement("smart-plug-card") as SmartPlugCard;
+      await act(() => {
+        card.setConfig({ type: "custom:smart-plug-card", entity: "switch.lamp" });
+        card.hass = hass;
+        document.body.append(card);
+      });
+      await flush();
+      return card;
+    }
+
+    const statCalls = (hass: HomeAssistant) =>
+      vi.mocked(hass.callWS).mock.calls.filter(([msg]) => msg.type === "recorder/statistic_during_period");
+
+    it("shows live watts, hides the energy totals and still toggles", async () => {
+      const hass = hassWithout("sensor.lamp_energy_total", "sensor.lamp_energy_today");
+      const card = await mountBare(hass);
+
+      expect(text(card, ".name")).toBe("Desk Lamp");
+      expect(text(card, ".num")).toBe("57");
+      expect(card.shadowRoot!.querySelector<HTMLElement>(".stats")!.hidden).toBe(true);
+      expect(statCalls(hass)).toHaveLength(0);
+
+      card.shadowRoot!.querySelector<HTMLButtonElement>(".switch")!.click();
+      await flush();
+      expect(hass.callService).toHaveBeenCalledWith("homeassistant", "toggle", { entity_id: "switch.lamp" });
+      expect(card.shadowRoot!.querySelector(".switch")!.classList.contains("on")).toBe(true);
+    });
+
+    it("works as a plain switch with no power or energy sensor", async () => {
+      const hass = hassWithout("sensor.lamp_power", "sensor.lamp_energy_total", "sensor.lamp_energy_today");
+      const card = await mountBare(hass);
+
+      expect(text(card, ".sub")).toBe("Office · Off");
+      expect(text(card, ".unit")).toBe("No power sensor");
+      expect(card.shadowRoot!.querySelector<HTMLElement>(".stats")!.hidden).toBe(true);
+      expect(hass.callWS).not.toHaveBeenCalled();
+
+      card.shadowRoot!.querySelector<HTMLButtonElement>(".icon-btn")!.click();
+      await flush();
+      expect(hass.callService).toHaveBeenCalledWith("homeassistant", "toggle", { entity_id: "switch.lamp" });
+      expect(card.shadowRoot!.querySelector("ha-card")!.className).toBe("on");
+    });
   });
 
   it("says when the entity doesn't exist", async () => {

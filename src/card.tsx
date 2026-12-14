@@ -78,7 +78,9 @@ function sensorsFor(c: SmartPlugCardConfig, hass: HomeAssistant): Sensors {
               attr(id, "device_class") === "energy" &&
               ["total", "total_increasing"].includes(String(attr(id, "state_class"))),
           )
-          .toSorted((a, b) => energyRank(a) - energyRank(b))[0] ||
+          // sort() not toSorted(): filter() already made a copy, and older wall-panel
+          // WebViews (e.g. the Sonoff NSPanel Pro) don't have toSorted().
+          .sort((a, b) => energyRank(a) - energyRank(b))[0] ||
         null,
     };
     sensorCache.set(c, found);
